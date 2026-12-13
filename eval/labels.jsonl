@@ -1,0 +1,50 @@
+{"query_id": "q_001", "query": "What pricing plans does MintMyStory offer?", "gold_chunk_ids": ["chk_9864dcd1d4f8", "chk_3dad412a2105", "chk_86aaf1c24f8a", "chk_a79372925f9e"], "expect_refusal": false}
+{"query_id": "q_002", "query": "How many free stories can I create before paying?", "gold_chunk_ids": ["chk_18c7f075d26c", "chk_9864dcd1d4f8"], "expect_refusal": false}
+{"query_id": "q_003", "query": "How does the token system work?", "gold_chunk_ids": ["chk_9864dcd1d4f8"], "expect_refusal": false}
+{"query_id": "q_004", "query": "Can I edit the story text and illustrations after the AI generates it?", "gold_chunk_ids": ["chk_156924d87dc2"], "expect_refusal": false}
+{"query_id": "q_005", "query": "What formats can I download my storybook in for printing?", "gold_chunk_ids": ["chk_80bf46aa532f"], "expect_refusal": false}
+{"query_id": "q_006", "query": "Do you use or train your AI on my child's personal photos?", "gold_chunk_ids": ["chk_4971e8f0e077", "chk_bac9fdb3c755", "chk_2b1cc5d1f386"], "expect_refusal": false}
+{"query_id": "q_007", "query": "Do you allow deepfakes or face swaps?", "gold_chunk_ids": ["chk_2b1cc5d1f386"], "expect_refusal": false}
+{"query_id": "q_008", "query": "How does MintMyStory keep generated stories safe for children?", "gold_chunk_ids": ["chk_db7a0a95552d", "chk_276255740255", "chk_2b1cc5d1f386"], "expect_refusal": false}
+{"query_id": "q_009", "query": "Can teachers use MintMyStory in the classroom?", "gold_chunk_ids": ["chk_5cc5352d818b", "chk_52d866515ad4"], "expect_refusal": false}
+{"query_id": "q_010", "query": "How does MintMyStory help with ADHD-friendly stories?", "gold_chunk_ids": ["chk_f6890e830c06", "chk_f203872d0fd4"], "expect_refusal": false}
+{"query_id": "q_011", "query": "What is character anchoring and how does it work?", "gold_chunk_ids": ["chk_89070a74d833", "chk_5883212066da"], "expect_refusal": false}
+{"query_id": "q_012", "query": "How does MintMyStory compare to Wonderbly?", "gold_chunk_ids": ["chk_590c2d16654c", "chk_d8f83b6ca528"], "expect_refusal": false}
+{"query_id": "q_013", "query": "How is MintMyStory different from Canva for making storybooks?", "gold_chunk_ids": ["chk_ab0f3addb1a5", "chk_517fcb324b0f", "chk_97db123539c9", "chk_50363df0da9c"], "expect_refusal": false}
+{"query_id": "q_014", "query": "How many pages are in a typical MintMyStory book?", "gold_chunk_ids": ["chk_703eae13a862"], "expect_refusal": false}
+{"query_id": "q_015", "query": "What is your refund policy?", "gold_chunk_ids": ["chk_613e5fe7661d"], "expect_refusal": false}
+{"query_id": "q_016", "query": "Can I create stories for teens or adults, or is it only for young kids?", "gold_chunk_ids": ["chk_52d866515ad4", "chk_db7a0a95552d"], "expect_refusal": false}
+{"query_id": "q_017", "query": "What story series exist on MintMyStory?", "gold_chunk_ids": ["chk_95eba4bc05d9", "chk_45631b74046e"], "expect_refusal": false}
+{"query_id": "q_018", "query": "Tell me about Maya's Starlight Adventures series.", "gold_chunk_ids": ["chk_95eba4bc05d9"], "expect_refusal": false}
+{"query_id": "q_019", "query": "Do you have a story about a dragon who bakes cinnamon treats?", "gold_chunk_ids": ["chk_e5ab67afcb64", "chk_b77bd0117c7c", "chk_0ec05a053319", "chk_b5ff6af3416a", "chk_c67c8a53268d"], "expect_refusal": false}
+{"query_id": "q_020", "query": "Is there a story about a little star who lost her spark?", "gold_chunk_ids": ["chk_b475e8480777", "chk_47f1a211125d"], "expect_refusal": false}
+{"query_id": "q_021", "query": "Do you have any stories about outer space or the moon festival?", "gold_chunk_ids": ["chk_204562a5a19d", "chk_445b40640288", "chk_c6dfe100493e", "chk_c6c712ca3cee", "chk_07510be5d8f5", "chk_1ca53cbac7f5", "chk_3e19e1450853", "chk_41a98f0df55c"], "expect_refusal": false}
+{"query_id": "q_022", "query": "Are there any stories about Hanukkah?", "gold_chunk_ids": ["chk_2e968e135ced"], "expect_refusal": false}
+{"query_id": "q_023", "query": "Do you have a story about a magic library under the sea?", "gold_chunk_ids": ["chk_a3d3af8651e7", "chk_087346f05add", "chk_95fbb5cec63a"], "expect_refusal": false}
+{"query_id": "q_024", "query": "Is there a story about a boy with a golden compass coming home?", "gold_chunk_ids": ["chk_6642142385b9", "chk_6cbcfeb22ccb", "chk_833398a3012a"], "expect_refusal": false}
+{"query_id": "q_025", "query": "Do you have a funny potty-training astronaut story for a toddler?", "gold_chunk_ids": ["chk_2673afb42fcd"], "expect_refusal": false}
+{"query_id": "q_026", "query": "Are there any stories about a secret garden with a grandparent?", "gold_chunk_ids": ["chk_6cf366e9e4b3", "chk_3c7837a2bdec", "chk_58d88264a2a6", "chk_f27f585382cf"], "expect_refusal": false}
+{"query_id": "q_027", "query": "Do you have a story about a glowing forest?", "gold_chunk_ids": ["chk_0090de124b6b", "chk_b475e8480777"], "expect_refusal": false}
+{"query_id": "q_028", "query": "Is there a science adventure story for kids?", "gold_chunk_ids": ["chk_4f2c35be66df", "chk_7ecbdc2275e3"], "expect_refusal": false}
+{"query_id": "q_029", "query": "Do you have a story about an autumn apple harvest?", "gold_chunk_ids": ["chk_dc811e434849"], "expect_refusal": false}
+{"query_id": "q_030", "query": "Are there any Spanish-language stories in the catalog?", "gold_chunk_ids": ["chk_7b57fb5c094f", "chk_c6a91a49602d"], "expect_refusal": false}
+{"query_id": "q_031", "query": "Do you have a birthday story for a 2-year-old?", "gold_chunk_ids": ["chk_5111d015cfef"], "expect_refusal": false}
+{"query_id": "q_032", "query": "Is there a funny animal story suitable for a 3-year-old toddler?", "gold_chunk_ids": ["chk_a7504ac2d64c"], "expect_refusal": false}
+{"query_id": "q_033", "query": "Do you have a story about a boy who sings without saying a word?", "gold_chunk_ids": ["chk_d02ac504efa3"], "expect_refusal": false}
+{"query_id": "q_034", "query": "Is there a story about a giant cake dream?", "gold_chunk_ids": ["chk_5d3254fc01c0"], "expect_refusal": false}
+{"query_id": "q_035", "query": "Do you have a story about copper threads in Iron Harbor City?", "gold_chunk_ids": ["chk_658db4df6b13"], "expect_refusal": false}
+{"query_id": "q_036", "query": "Is there a story about an AI rescue adventure?", "gold_chunk_ids": ["chk_2a4ff9ea6123"], "expect_refusal": false}
+{"query_id": "q_037", "query": "Do you have a story about a baby smile quest?", "gold_chunk_ids": ["chk_2475d58095a2"], "expect_refusal": false}
+{"query_id": "q_038", "query": "Is there a story about overcoming fear and finding courage?", "gold_chunk_ids": ["chk_18a89028d496"], "expect_refusal": false}
+{"query_id": "q_039", "query": "What is the weather on Mars today?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_040", "query": "Who won the FIFA World Cup in 2022?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_041", "query": "What is the current stock price of Nvidia?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_042", "query": "Can you write me a Python script to sort a linked list?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_043", "query": "What is MintMyStory's annual revenue and valuation?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_044", "query": "What is the phone number for MintMyStory's Luxembourg office?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_045", "query": "Does MintMyStory offer a $499/month Enterprise White-Label API plan?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_046", "query": "Do you have an official Harry Potter and Hogwarts storybook in your catalog?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_047", "query": "Can MintMyStory ship printed hardcover books to Antarctica in 24 hours?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_048", "query": "Does MintMyStory integrate directly with Shopify and Salesforce CRM?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_049", "query": "Who is the CEO of OpenAI?", "gold_chunk_ids": [], "expect_refusal": true}
+{"query_id": "q_050", "query": "How do I bake sourdough bread from scratch?", "gold_chunk_ids": [], "expect_refusal": true}
