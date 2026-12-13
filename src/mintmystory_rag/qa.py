@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+
+from pydantic import BaseModel, Field, ValidationError
+
+from mintmystory_rag.llm import BaseLLMClient
+from mintmystory_rag.schemas import AskResponse, Citation, ScoredChunk
+
+REFUSAL_ANSWER = (
+    "I don't have verified information about that in MintMyStory's docs or public catalog."
+)
+
+QA_SYSTEM_PROMPT = """You are the grounded MintMyStory Knowledge & Catalog Assistant.
+Answer the user's question using ONLY the provided MintMyStory docs, pricing, stories, and series.
+Return ONLY valid JSON matching this exact schema:
+{
+  "grounded": true,
+  "answer": "concise, helpful 1-4 sentence answer",
+  "cited_chunk_ids": ["chk_1234567890ab"]
+}
+Rules:
+- Use ONLY facts explicitly stated in the provided context chunks.
+- Always include exact prices, token counts, and key plan/story details when present in the context.
+- Format multi-item lists (pricing plans, matching stories) cleanly with short bullet points.
+- NEVER invent prices, plan limits, features, or stories that are not in the provided chunks.
+- If the provided chunks do not answer the question, set "grounded" to false, set "answer" to
+  "I don't have verified information about that in MintMyStory's docs or public catalog.",
+  and set "cited_chunk_ids" to [].
+- Only include chunk_ids that appear in the provided list.
+"""
+
+
+class _QALLMOutput(BaseModel):
+    grounded: bool
+    answer: str = Field(..., min_length=1)
+    cited_chunk_ids: list[str] = Field(default_factory=list)
+
+
+def _strip_fences(raw: str) -> str:
+    text = raw.strip()
+    match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, flags=re.DOTALL | re.IGNORECASE)
+    return match.group(1).strip() if match else text
+
+
+def _short_quote(text: str, max_len: int = 220) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 3].rstrip() + "..."
+
+
+def answer_question(
+    question: str,
+    scored_chunks: Sequence[ScoredChunk],
+    llm_client: BaseLLMClient,
+    *,
+    min_dense_score: float = 0.32,
+) -> AskResponse:
+    """Answer a MintMyStory question strictly from retrieved chunks with two-gate refusal."""
+    if not scored_chunks:
+        return AskResponse(
+            question=question,
+            answer=REFUSAL_ANSWER,
+            grounded=False,
+            citations=[],
+        )
+
+    # Gate 1: Refuse before calling the LLM if dense cosine similarity is below threshold
+    dense_scores = [s.dense_score for s in scored_chunks if s.dense_score is not None]
+    if dense_scores and max(dense_scores) < min_dense_score:
+        return AskResponse(
+            question=question,
+            answer=REFUSAL_ANSWER,
+            grounded=False,
+            citations=[],
+        )
+
+    chunk_by_id = {s.chunk.chunk_id: s.chunk for s in scored_chunks}
+    context_payload = [
+        {
+            "chunk_id": s.chunk.chunk_id,
+            "source_type": s.chunk.source_type,
+            "title": s.chunk.title,
+            "url": s.chunk.url,
+            "section": s.chunk.section,
+            "text": s.chunk.text,
+        }
+        for s in scored_chunks
+    ]
+    user_prompt = (
+        f"Question: {question}\n\n"
+        f"Retrieved MintMyStory context:\n{json.dumps(context_payload, indent=2)}"
+    )
+
+    resp = llm_client.complete(
+        system_prompt=QA_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        temperature=0.0,
+        json_mode=True,
+    )
+    cleaned = _strip_fences(resp.text)
+
+    try:
+        parsed = _QALLMOutput.model_validate_json(cleaned)
+    except ValidationError:
+        return AskResponse(
+            question=question,
+            answer=REFUSAL_ANSWER,
+            grounded=False,
+            citations=[],
+            latency_ms=resp.latency_ms,
+            prompt_tokens=resp.prompt_tokens,
+            completion_tokens=resp.completion_tokens,
+        )
+
+    # Gate 2: Verify every cited chunk_id exists in SQLite results
+    citations: list[Citation] = []
+    seen: set[str] = set()
+    for cid in parsed.cited_chunk_ids:
+        chunk = chunk_by_id.get(cid)
+        if chunk is not None and cid not in seen:
+            seen.add(cid)
+            citations.append(
+                Citation(
+                    chunk_id=chunk.chunk_id,
+                    source_type=chunk.source_type,
+                    title=chunk.title,
+                    url=chunk.url,
+                    section=chunk.section,
+                    source_text=_short_quote(chunk.text),
+                )
+            )
+
+    if not parsed.grounded or not citations:
+        return AskResponse(
+            question=question,
+            answer=REFUSAL_ANSWER,
+            grounded=False,
+            citations=[],
+            latency_ms=resp.latency_ms,
+            prompt_tokens=resp.prompt_tokens,
+            completion_tokens=resp.completion_tokens,
+        )
+
+    return AskResponse(
+        question=question,
+        answer=parsed.answer.strip(),
+        grounded=True,
+        citations=citations,
+        latency_ms=resp.latency_ms,
+        prompt_tokens=resp.prompt_tokens,
+        completion_tokens=resp.completion_tokens,
+    )
