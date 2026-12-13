@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mintmystory-rag"
+version = "0.1.0"
+description = "MintMyStory Knowledge & Catalog RAG Assistant with incremental weekly sync and eval harness"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "numpy>=1.26.0,<3.0.0",
+    "rank-bm25>=0.2.2,<1.0.0",
+]
+
+[project.optional-dependencies]
+local = [
+    "sentence-transformers>=3.0.0,<5.0.0",
+]
+postgres = [
+    "psycopg[binary]>=3.2.0,<4.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "ruff>=0.8.0,<1.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mintmystory_rag"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "eval"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "eval", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.basedpyright]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "eval"]
+typeCheckingMode = "standard"

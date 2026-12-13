@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mintmystory_rag.schemas import ChunkInput, SyncRunStats
+from mintmystory_rag.storage import SQLiteIndexStore
+
+
+def test_sqlite_index_store_embeddings_diff_and_sync_runs(tmp_path: Path) -> None:
+    store = SQLiteIndexStore(tmp_path / "index.db")
+
+    c_site = ChunkInput(
+        doc_id="pricing",
+        source_type="site_page",
+        chunk_index=0,
+        title="Pricing",
+        url="https://mintmystory.com/pricing",
+        section="Plans",
+        text="Starter and Pro plans available.",
+    ).to_chunk("2026-12-13T00:00:00Z")
+
+    c_story = ChunkInput(
+        doc_id="story-1",
+        source_type="story",
+        chunk_index=0,
+        title="Ignis the Kind Dragon",
+        url="https://mintmystory.com/story/ignis",
+        section="summary",
+        text="A story about Ignis the dragon baking golden cinnamon crusts.",
+    ).to_chunk("2026-12-13T00:00:00Z")
+
+    embs = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    store.upsert_chunks([c_site, c_story], embeddings=embs)
+
+    assert store.count_by_source_type() == {"site_page": 1, "story": 1}
+    hashes = store.get_hashes_by_source_types(["story"])
+    assert hashes == {c_story.chunk_id: c_story.content_hash}
+
+    loaded_chunks, loaded_embs = store.load_chunks_and_embeddings(source_types=["story"])
+    assert len(loaded_chunks) == 1
+    assert loaded_chunks[0].chunk_id == c_story.chunk_id
+    assert loaded_embs is not None
+    assert loaded_embs.shape == (1, 3)
+    assert loaded_embs[0].tolist() == pytest.approx([0.0, 1.0, 0.0])
+
+    deleted = store.delete_chunks([c_site.chunk_id])
+    assert deleted == 1
+    assert store.count_by_source_type() == {"story": 1}
+
+    run = SyncRunStats(
+        run_id="sync_001",
+        source_type="catalog",
+        started_at="2026-12-13T23:00:00Z",
+        finished_at="2026-12-13T23:00:12Z",
+        chunks_added=1,
+        chunks_updated=0,
+        chunks_unchanged=0,
+        chunks_deleted=1,
+        status="ok",
+    )
+    store.record_sync_run(run)
+    runs = store.list_sync_runs()
+    assert len(runs) == 1
+    assert runs[0].run_id == "sync_001"
