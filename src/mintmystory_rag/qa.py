@@ -13,6 +13,46 @@ REFUSAL_ANSWER = (
     "I don't have verified information about that in MintMyStory's docs or public catalog."
 )
 
+_GREETING_INPUTS: frozenset[str] = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "hi there",
+        "hey there",
+        "hello there",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "hola",
+        "yo",
+    }
+)
+_THANKS_INPUTS: frozenset[str] = frozenset(
+    {"thanks", "thank you", "thx", "ty", "thanks a lot", "thank you so much", "appreciate it"}
+)
+_HELP_INPUTS: frozenset[str] = frozenset(
+    {"help", "what can you do", "who are you", "what are you", "how can you help"}
+)
+
+
+def match_conversational_reply(question: str) -> str | None:
+    """Return a friendly, zero-token reply for simple greetings/thanks/help, else None."""
+    normalized = re.sub(r"\s+", " ", question.strip().lower()).strip("?!., ")
+    if normalized in _GREETING_INPUTS:
+        return (
+            "Hi! I'm the MintMyStory Assistant. Ask me about pricing plans, PDF printing, "
+            "child privacy, or search our public storybook library."
+        )
+    if normalized in _THANKS_INPUTS:
+        return "You're welcome! Let me know if you have any other questions about MintMyStory."
+    if normalized in _HELP_INPUTS:
+        return (
+            "I can answer questions about MintMyStory pricing, features, PDF exports, privacy, "
+            "and help you discover stories or series in our public catalog."
+        )
+    return None
+
 QA_SYSTEM_PROMPT = """You are the grounded MintMyStory Knowledge & Catalog Assistant.
 Answer the user's question using ONLY the provided MintMyStory docs, pricing, stories, and series.
 Return ONLY valid JSON matching this exact schema:

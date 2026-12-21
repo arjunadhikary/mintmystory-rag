@@ -21,7 +21,7 @@ from mintmystory_rag.llm import (
     LLMClientError,
     create_llm_client,
 )
-from mintmystory_rag.qa import answer_question
+from mintmystory_rag.qa import answer_question, match_conversational_reply
 from mintmystory_rag.reranker import BaseReranker, RerankerError, create_reranker
 from mintmystory_rag.retrieval import retrieve_chunks
 from mintmystory_rag.schemas import (
@@ -275,6 +275,19 @@ def answer_with_cache(
 ) -> AskResponse:
     """Answer a question; repeats on the same index version need 0 embedding/LLM calls."""
     started = time.perf_counter()
+    chitchat = match_conversational_reply(payload.question)
+    if chitchat is not None:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return AskResponse(
+            question=payload.question,
+            answer=chitchat,
+            grounded=True,
+            citations=[],
+            latency_ms=round(elapsed_ms, 2),
+            prompt_tokens=0,
+            completion_tokens=0,
+        )
+
     key: CacheKey = (
         store.index_version(),
         normalize_question(payload.question),

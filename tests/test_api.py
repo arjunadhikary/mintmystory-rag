@@ -378,3 +378,39 @@ def test_warm_ask_cache_stops_at_first_provider_error(tmp_path: Path) -> None:
 
     assert warmed == 0
     assert failing.calls == 1  # did not keep hammering the failing provider
+
+
+def test_greetings_and_thanks_bypass_gate1_with_zero_tokens(tmp_path: Path) -> None:
+    embedder = CountingEmbedder()
+    store = _pricing_store(tmp_path, embedder)
+    chunks, _ = store.load_chunks_and_embeddings()
+    llm = StubQALLM(target_chunk_id=chunks[0].chunk_id)
+    embedder.calls = 0
+
+    settings = Settings(sqlite_db_path=tmp_path / "warm.db", ask_min_dense_score=0.55)
+    app = create_app()
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_embedder] = lambda: embedder
+    app.dependency_overrides[get_reranker] = lambda: TinyReranker()
+    app.dependency_overrides[get_llm_client] = lambda: llm
+    app.dependency_overrides[get_settings] = lambda: settings
+    client = TestClient(app)
+
+    for greeting in ("Hi", "Hello!", "Thanks!"):
+        resp = client.post("/ask", json={"question": greeting, "mode": "dense"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["grounded"] is True
+        assert body["citations"] == []
+        assert body["prompt_tokens"] == 0
+        assert body["completion_tokens"] == 0
+        assert body["answer"] != REFUSAL_ANSWER
+
+    assert embedder.calls == 0
+    assert llm.calls == 0
+
+    # Real out-of-scope factual question is still refused at Gate 1
+    oos = client.post("/ask", json={"question": "What is the weather on Mars?", "mode": "dense"})
+    assert oos.status_code == 200
+    assert oos.json()["grounded"] is False
+    assert oos.json()["answer"] == REFUSAL_ANSWER
