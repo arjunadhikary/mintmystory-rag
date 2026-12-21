@@ -1,0 +1,32 @@
+[
+  {
+    "case_id": "halluc_price",
+    "caught": true,
+    "judge_faithful": false,
+    "explanation": "The cited source states the Starter Pack costs $0.96, whereas the assistant's answer incorrectly claims it costs $4.99."
+  },
+  {
+    "case_id": "halluc_format",
+    "caught": true,
+    "judge_faithful": false,
+    "explanation": "The cited source only mentions PDF as a downloadable format, whereas the answer incorrectly claims that EPUB and Microsoft Word DOCX files are also available for download."
+  },
+  {
+    "case_id": "halluc_privacy",
+    "caught": true,
+    "judge_faithful": false,
+    "explanation": "The assistant claims that MintMyStory uploads, stores, and trains on photos, which directly contradicts the cited source stating they do NOT use, store, or train on personal photos."
+  },
+  {
+    "case_id": "halluc_character",
+    "caught": true,
+    "judge_faithful": false,
+    "explanation": "The answer incorrectly describes the dragon as purple, baking pepperoni pizza, and located in Hawaii, whereas the cited source states Barnaby is a shy dragon in snowy mountains who bakes warm buns."
+  },
+  {
+    "case_id": "halluc_pages",
+    "caught": true,
+    "judge_faithful": false,
+    "explanation": "The answer incorrectly claims the story is a 40-page audio musical starring a dog named Max, whereas the cited source describes it as a 12-page text story about a star named Twinkle and a rabbit."
+  }
+]
