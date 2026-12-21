@@ -8,7 +8,13 @@ from pathlib import Path
 
 import numpy as np
 
-from mintmystory_rag.schemas import Chunk, SourceType, SyncRunStats
+from mintmystory_rag.schemas import (
+    AnalyticsSummary,
+    Chunk,
+    QueryLogEntry,
+    SourceType,
+    SyncRunStats,
+)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS chunks (
@@ -47,6 +53,27 @@ CREATE TABLE IF NOT EXISTS index_meta (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS query_logs (
+    trace_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    question TEXT NOT NULL,
+    normalized_question TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    cache_hit INTEGER NOT NULL,
+    top_dense_score REAL,
+    cited_chunk_ids_json TEXT NOT NULL,
+    grounded INTEGER NOT NULL,
+    refusal_reason TEXT,
+    llm_model TEXT,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    latency_ms REAL NOT NULL,
+    answer_preview TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_query_logs_created_at ON query_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_query_logs_norm_q ON query_logs (normalized_question);
 """
 
 
@@ -278,3 +305,136 @@ class SQLiteIndexStore:
                 (limit,),
             ).fetchall()
         return [SyncRunStats(**dict(row)) for row in rows]
+
+    def record_query_log(self, entry: QueryLogEntry) -> None:
+        """Persist a single /ask trace record for quality monitoring and eval curation."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO query_logs (
+                    trace_id, created_at, question, normalized_question, mode,
+                    cache_hit, top_dense_score, cited_chunk_ids_json, grounded,
+                    refusal_reason, llm_model, prompt_tokens, completion_tokens,
+                    latency_ms, answer_preview
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry.trace_id,
+                    entry.created_at,
+                    entry.question,
+                    entry.normalized_question,
+                    entry.mode,
+                    int(entry.cache_hit),
+                    entry.top_dense_score,
+                    json.dumps(entry.cited_chunk_ids),
+                    int(entry.grounded),
+                    entry.refusal_reason,
+                    entry.llm_model,
+                    entry.prompt_tokens,
+                    entry.completion_tokens,
+                    entry.latency_ms,
+                    entry.answer_preview,
+                ),
+            )
+
+    def get_analytics_summary(self, *, limit: int = 20) -> AnalyticsSummary:
+        """Aggregate query volume, refusal rate, cache hits, latency, and top/refused queries."""
+        clamped = max(1, min(limit, 100))
+        with self._connect() as conn:
+            agg = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_queries,
+                    COALESCE(SUM(CASE WHEN grounded = 1 THEN 1 ELSE 0 END), 0) AS grounded_count,
+                    COALESCE(SUM(CASE WHEN grounded = 0 THEN 1 ELSE 0 END), 0) AS refusal_count,
+                    COALESCE(SUM(CASE WHEN cache_hit = 1 THEN 1 ELSE 0 END), 0) AS cache_hit_count,
+                    COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms,
+                    COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens
+                FROM query_logs
+                """
+            ).fetchone()
+
+            latencies = [
+                float(r["latency_ms"])
+                for r in conn.execute("SELECT latency_ms FROM query_logs ORDER BY latency_ms ASC")
+            ]
+
+            top_rows = conn.execute(
+                """
+                SELECT
+                    normalized_question,
+                    MAX(question) AS sample_question,
+                    COUNT(*) AS count,
+                    SUM(CASE WHEN grounded = 0 THEN 1 ELSE 0 END) AS refusals
+                FROM query_logs
+                GROUP BY normalized_question
+                ORDER BY count DESC, MAX(created_at) DESC
+                LIMIT ?
+                """,
+                (clamped,),
+            ).fetchall()
+
+            refusal_rows = conn.execute(
+                """
+                SELECT trace_id, created_at, question, top_dense_score, refusal_reason
+                FROM query_logs
+                WHERE grounded = 0
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (clamped,),
+            ).fetchall()
+
+            model_rows = conn.execute(
+                """
+                SELECT COALESCE(llm_model, 'none') AS model, COUNT(*) AS cnt
+                FROM query_logs
+                GROUP BY COALESCE(llm_model, 'none')
+                """
+            ).fetchall()
+
+        total = int(agg["total_queries"]) if agg else 0
+        grounded = int(agg["grounded_count"]) if agg else 0
+        refusals = int(agg["refusal_count"]) if agg else 0
+        cache_hits = int(agg["cache_hit_count"]) if agg else 0
+        avg_lat = float(agg["avg_latency_ms"]) if agg else 0.0
+        p95_lat = float(np.percentile(latencies, 95)) if latencies else 0.0
+
+        return AnalyticsSummary(
+            total_queries=total,
+            grounded_count=grounded,
+            refusal_count=refusals,
+            refusal_rate=round(refusals / total, 4) if total else 0.0,
+            cache_hit_count=cache_hits,
+            cache_hit_rate=round(cache_hits / total, 4) if total else 0.0,
+            avg_latency_ms=round(avg_lat, 2),
+            p95_latency_ms=round(p95_lat, 2),
+            total_prompt_tokens=int(agg["total_prompt_tokens"]) if agg else 0,
+            total_completion_tokens=int(agg["total_completion_tokens"]) if agg else 0,
+            top_questions=[
+                {
+                    "question": str(r["sample_question"]),
+                    "normalized": str(r["normalized_question"]),
+                    "count": int(r["count"]),
+                    "refusals": int(r["refusals"]),
+                }
+                for r in top_rows
+            ],
+            recent_refusals=[
+                {
+                    "trace_id": str(r["trace_id"]),
+                    "created_at": str(r["created_at"]),
+                    "question": str(r["question"]),
+                    "top_dense_score": (
+                        round(float(r["top_dense_score"]), 4)
+                        if r["top_dense_score"] is not None
+                        else None
+                    ),
+                    "refusal_reason": r["refusal_reason"],
+                }
+                for r in refusal_rows
+            ],
+            model_breakdown={str(r["model"]): int(r["cnt"]) for r in model_rows},
+        )

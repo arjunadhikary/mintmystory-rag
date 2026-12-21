@@ -92,30 +92,46 @@ def _short_quote(text: str, max_len: int = 220) -> str:
     return cleaned[: max_len - 3].rstrip() + "..."
 
 
-def answer_question(
+def answer_question_with_meta(
     question: str,
     scored_chunks: Sequence[ScoredChunk],
     llm_client: BaseLLMClient,
     *,
     min_dense_score: float = 0.32,
-) -> AskResponse:
-    """Answer a MintMyStory question strictly from retrieved chunks with two-gate refusal."""
+) -> tuple[AskResponse, dict[str, object]]:
+    """Answer strictly from retrieved chunks and return trace metadata alongside AskResponse."""
+    dense_scores = [s.dense_score for s in scored_chunks if s.dense_score is not None]
+    top_dense = max(dense_scores) if dense_scores else None
+
     if not scored_chunks:
-        return AskResponse(
-            question=question,
-            answer=REFUSAL_ANSWER,
-            grounded=False,
-            citations=[],
+        return (
+            AskResponse(
+                question=question,
+                answer=REFUSAL_ANSWER,
+                grounded=False,
+                citations=[],
+            ),
+            {
+                "top_dense_score": top_dense,
+                "refusal_reason": "no_chunks",
+                "llm_model": None,
+            },
         )
 
     # Gate 1: Refuse before calling the LLM if dense cosine similarity is below threshold
-    dense_scores = [s.dense_score for s in scored_chunks if s.dense_score is not None]
-    if dense_scores and max(dense_scores) < min_dense_score:
-        return AskResponse(
-            question=question,
-            answer=REFUSAL_ANSWER,
-            grounded=False,
-            citations=[],
+    if top_dense is not None and top_dense < min_dense_score:
+        return (
+            AskResponse(
+                question=question,
+                answer=REFUSAL_ANSWER,
+                grounded=False,
+                citations=[],
+            ),
+            {
+                "top_dense_score": top_dense,
+                "refusal_reason": "gate1_low_dense",
+                "llm_model": None,
+            },
         )
 
     chunk_by_id = {s.chunk.chunk_id: s.chunk for s in scored_chunks}
@@ -146,14 +162,21 @@ def answer_question(
     try:
         parsed = _QALLMOutput.model_validate_json(cleaned)
     except ValidationError:
-        return AskResponse(
-            question=question,
-            answer=REFUSAL_ANSWER,
-            grounded=False,
-            citations=[],
-            latency_ms=resp.latency_ms,
-            prompt_tokens=resp.prompt_tokens,
-            completion_tokens=resp.completion_tokens,
+        return (
+            AskResponse(
+                question=question,
+                answer=REFUSAL_ANSWER,
+                grounded=False,
+                citations=[],
+                latency_ms=resp.latency_ms,
+                prompt_tokens=resp.prompt_tokens,
+                completion_tokens=resp.completion_tokens,
+            ),
+            {
+                "top_dense_score": top_dense,
+                "refusal_reason": "invalid_json",
+                "llm_model": resp.model,
+            },
         )
 
     # Gate 2: Verify every cited chunk_id exists in SQLite results
@@ -175,22 +198,53 @@ def answer_question(
             )
 
     if not parsed.grounded or not citations:
-        return AskResponse(
+        return (
+            AskResponse(
+                question=question,
+                answer=REFUSAL_ANSWER,
+                grounded=False,
+                citations=[],
+                latency_ms=resp.latency_ms,
+                prompt_tokens=resp.prompt_tokens,
+                completion_tokens=resp.completion_tokens,
+            ),
+            {
+                "top_dense_score": top_dense,
+                "refusal_reason": "gate2_ungrounded",
+                "llm_model": resp.model,
+            },
+        )
+
+    return (
+        AskResponse(
             question=question,
-            answer=REFUSAL_ANSWER,
-            grounded=False,
-            citations=[],
+            answer=parsed.answer.strip(),
+            grounded=True,
+            citations=citations,
             latency_ms=resp.latency_ms,
             prompt_tokens=resp.prompt_tokens,
             completion_tokens=resp.completion_tokens,
-        )
-
-    return AskResponse(
-        question=question,
-        answer=parsed.answer.strip(),
-        grounded=True,
-        citations=citations,
-        latency_ms=resp.latency_ms,
-        prompt_tokens=resp.prompt_tokens,
-        completion_tokens=resp.completion_tokens,
+        ),
+        {
+            "top_dense_score": top_dense,
+            "refusal_reason": None,
+            "llm_model": resp.model,
+        },
     )
+
+
+def answer_question(
+    question: str,
+    scored_chunks: Sequence[ScoredChunk],
+    llm_client: BaseLLMClient,
+    *,
+    min_dense_score: float = 0.32,
+) -> AskResponse:
+    """Answer a MintMyStory question strictly from retrieved chunks with two-gate refusal."""
+    response, _ = answer_question_with_meta(
+        question=question,
+        scored_chunks=scored_chunks,
+        llm_client=llm_client,
+        min_dense_score=min_dense_score,
+    )
+    return response

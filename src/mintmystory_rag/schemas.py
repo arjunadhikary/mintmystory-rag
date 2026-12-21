@@ -146,6 +146,45 @@ class AskResponse(BaseModel):
     latency_ms: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    trace_id: str | None = None
+
+
+class QueryLogEntry(BaseModel):
+    """Structured observability record stored in SQLite for every POST /ask request."""
+
+    trace_id: str
+    created_at: str
+    question: str
+    normalized_question: str
+    mode: RetrievalMode
+    cache_hit: bool
+    top_dense_score: float | None = None
+    cited_chunk_ids: list[str] = Field(default_factory=list)
+    grounded: bool
+    refusal_reason: str | None = None
+    llm_model: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: float = 0.0
+    answer_preview: str = ""
+
+
+class AnalyticsSummary(BaseModel):
+    """Aggregated quality, cost, and latency metrics returned by GET /admin/analytics."""
+
+    total_queries: int
+    grounded_count: int
+    refusal_count: int
+    refusal_rate: float
+    cache_hit_count: int
+    cache_hit_rate: float
+    avg_latency_ms: float
+    p95_latency_ms: float
+    total_prompt_tokens: int
+    total_completion_tokens: int
+    top_questions: list[dict[str, object]]
+    recent_refusals: list[dict[str, object]]
+    model_breakdown: dict[str, int]
 
 
 class SyncRunStats(BaseModel):

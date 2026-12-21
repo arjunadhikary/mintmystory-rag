@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mintmystory_rag.schemas import ChunkInput, SyncRunStats
+from mintmystory_rag.schemas import ChunkInput, QueryLogEntry, SyncRunStats
 from mintmystory_rag.storage import SQLiteIndexStore
 
 
@@ -94,3 +94,76 @@ def test_index_version_changes_only_when_chunks_change_and_is_shared(tmp_path: P
     assert store.index_version() == after_upsert
     assert store.delete_chunks([chunk.chunk_id]) == 1
     assert store.index_version() == "2"
+
+
+def test_query_logs_and_analytics_summary(tmp_path: Path) -> None:
+    store = SQLiteIndexStore(tmp_path / "analytics.db")
+    store.record_query_log(
+        QueryLogEntry(
+            trace_id="tr_001",
+            created_at="2026-12-22T00:00:01+00:00",
+            question="What pricing plans does MintMyStory offer?",
+            normalized_question="what pricing plans does mintmystory offer",
+            mode="dense",
+            cache_hit=False,
+            top_dense_score=0.81,
+            cited_chunk_ids=["chk_1"],
+            grounded=True,
+            refusal_reason=None,
+            llm_model="gemini-3.5-flash-lite",
+            prompt_tokens=900,
+            completion_tokens=60,
+            latency_ms=420.0,
+            answer_preview="MintMyStory offers Starter, Creative, and Author packs.",
+        )
+    )
+    store.record_query_log(
+        QueryLogEntry(
+            trace_id="tr_002",
+            created_at="2026-12-22T00:00:02+00:00",
+            question="what pricing plans does mintmystory offer",
+            normalized_question="what pricing plans does mintmystory offer",
+            mode="dense",
+            cache_hit=True,
+            top_dense_score=None,
+            cited_chunk_ids=["chk_1"],
+            grounded=True,
+            refusal_reason=None,
+            llm_model="cache",
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=0.5,
+            answer_preview="MintMyStory offers Starter, Creative, and Author packs.",
+        )
+    )
+    store.record_query_log(
+        QueryLogEntry(
+            trace_id="tr_003",
+            created_at="2026-12-22T00:00:03+00:00",
+            question="Who is the founder?",
+            normalized_question="who is the founder",
+            mode="dense",
+            cache_hit=False,
+            top_dense_score=0.31,
+            cited_chunk_ids=[],
+            grounded=False,
+            refusal_reason="gate1_low_dense",
+            llm_model=None,
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=12.0,
+            answer_preview="I don't have verified information...",
+        )
+    )
+
+    summary = store.get_analytics_summary(limit=10)
+    assert summary.total_queries == 3
+    assert summary.grounded_count == 2
+    assert summary.refusal_count == 1
+    assert summary.cache_hit_count == 1
+    assert summary.total_prompt_tokens == 900
+    assert summary.top_questions[0]["count"] == 2
+    assert len(summary.recent_refusals) == 1
+    assert summary.recent_refusals[0]["question"] == "Who is the founder?"
+    assert summary.model_breakdown["cache"] == 1
+    assert summary.model_breakdown["gemini-3.5-flash-lite"] == 1

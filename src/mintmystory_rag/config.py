@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     llm_input_cost_per_1m: float = 0.10
     llm_output_cost_per_1m: float = 0.40
 
+    # Optional Langfuse tracing (no-op unless both keys are set)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
 
 def get_settings() -> Settings:
     return Settings()

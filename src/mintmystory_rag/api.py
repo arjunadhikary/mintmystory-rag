@@ -5,11 +5,13 @@ import logging
 import re
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from mintmystory_rag.catalog_connector import CatalogSyncError, fetch_public_catalog_chunks
@@ -21,18 +23,21 @@ from mintmystory_rag.llm import (
     LLMClientError,
     create_llm_client,
 )
-from mintmystory_rag.qa import answer_question, match_conversational_reply
+from mintmystory_rag.qa import answer_question_with_meta, match_conversational_reply
 from mintmystory_rag.reranker import BaseReranker, RerankerError, create_reranker
 from mintmystory_rag.retrieval import retrieve_chunks
 from mintmystory_rag.schemas import (
+    AnalyticsSummary,
     AskRequest,
     AskResponse,
+    QueryLogEntry,
     RetrieveRequest,
     RetrieveResponse,
     SyncRunStats,
 )
 from mintmystory_rag.storage import SQLiteIndexStore
 from mintmystory_rag.sync import sync_chunks
+from mintmystory_rag.tracing import emit_langfuse_trace
 
 DEMO_HTML = """<!doctype html>
 <html lang="en">
@@ -263,7 +268,7 @@ def get_ask_cache(
     return cache
 
 
-def answer_with_cache(
+def _execute_ask_with_trace(
     payload: AskRequest,
     *,
     store: SQLiteIndexStore,
@@ -272,25 +277,48 @@ def answer_with_cache(
     settings: Settings,
     cache: AskResponseCache,
     reranker: BaseReranker | None = None,
-) -> AskResponse:
-    """Answer a question; repeats on the same index version need 0 embedding/LLM calls."""
+) -> tuple[AskResponse, QueryLogEntry]:
+    """Run /ask with greeting shortcut + cache and construct a structured QueryLogEntry."""
     started = time.perf_counter()
+    trace_id = f"tr_{uuid.uuid4().hex[:12]}"
+    created_at = datetime.now(UTC).isoformat()
+    norm_q = normalize_question(payload.question)
+
     chitchat = match_conversational_reply(payload.question)
     if chitchat is not None:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        return AskResponse(
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        resp = AskResponse(
             question=payload.question,
             answer=chitchat,
             grounded=True,
             citations=[],
-            latency_ms=round(elapsed_ms, 2),
+            latency_ms=elapsed_ms,
             prompt_tokens=0,
             completion_tokens=0,
+            trace_id=trace_id,
         )
+        entry = QueryLogEntry(
+            trace_id=trace_id,
+            created_at=created_at,
+            question=payload.question,
+            normalized_question=norm_q,
+            mode=payload.mode,
+            cache_hit=False,
+            top_dense_score=None,
+            cited_chunk_ids=[],
+            grounded=True,
+            refusal_reason="chitchat",
+            llm_model=None,
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=elapsed_ms,
+            answer_preview=resp.answer[:240],
+        )
+        return resp, entry
 
     key: CacheKey = (
         store.index_version(),
-        normalize_question(payload.question),
+        norm_q,
         payload.mode,
         payload.top_k,
         payload.rerank,
@@ -298,15 +326,34 @@ def answer_with_cache(
     )
     cached = cache.get(key)
     if cached is not None:
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        return cached.model_copy(
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        resp = cached.model_copy(
             update={
                 "question": payload.question,
-                "latency_ms": round(elapsed_ms, 2),
+                "latency_ms": elapsed_ms,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
+                "trace_id": trace_id,
             }
         )
+        entry = QueryLogEntry(
+            trace_id=trace_id,
+            created_at=created_at,
+            question=payload.question,
+            normalized_question=norm_q,
+            mode=payload.mode,
+            cache_hit=True,
+            top_dense_score=None,
+            cited_chunk_ids=[c.chunk_id for c in resp.citations],
+            grounded=resp.grounded,
+            refusal_reason=None if resp.grounded else "cached_refusal",
+            llm_model="cache",
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=elapsed_ms,
+            answer_preview=resp.answer[:240],
+        )
+        return resp, entry
 
     chunks, embeddings = store.load_chunks_and_embeddings(source_types=payload.source_types)
     scored = retrieve_chunks(
@@ -320,13 +367,62 @@ def answer_with_cache(
         rrf_k=settings.rrf_k,
         chunk_embeddings=embeddings,
     )
-    response = answer_question(
+    response, meta = answer_question_with_meta(
         question=payload.question,
         scored_chunks=scored,
         llm_client=llm_client,
         min_dense_score=settings.ask_min_dense_score,
     )
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    response = response.model_copy(
+        update={
+            "trace_id": trace_id,
+            "latency_ms": response.latency_ms or elapsed_ms,
+        }
+    )
     cache.set(key, response)
+
+    top_dense = meta["top_dense_score"]
+    entry = QueryLogEntry(
+        trace_id=trace_id,
+        created_at=created_at,
+        question=payload.question,
+        normalized_question=norm_q,
+        mode=payload.mode,
+        cache_hit=False,
+        top_dense_score=float(top_dense) if isinstance(top_dense, (int, float)) else None,
+        cited_chunk_ids=[c.chunk_id for c in response.citations],
+        grounded=response.grounded,
+        refusal_reason=str(meta["refusal_reason"]) if meta["refusal_reason"] else None,
+        llm_model=str(meta["llm_model"]) if meta["llm_model"] else None,
+        prompt_tokens=response.prompt_tokens,
+        completion_tokens=response.completion_tokens,
+        latency_ms=response.latency_ms,
+        answer_preview=response.answer[:240],
+    )
+    return response, entry
+
+
+def answer_with_cache(
+    payload: AskRequest,
+    *,
+    store: SQLiteIndexStore,
+    embedder: BaseEmbedder,
+    llm_client: BaseLLMClient,
+    settings: Settings,
+    cache: AskResponseCache,
+    reranker: BaseReranker | None = None,
+) -> AskResponse:
+    """Answer a question; repeats on the same index version need 0 embedding/LLM calls."""
+    response, _ = _execute_ask_with_trace(
+        payload,
+        store=store,
+        embedder=embedder,
+        llm_client=llm_client,
+        settings=settings,
+        cache=cache,
+        reranker=reranker,
+    )
     return response
 
 
@@ -425,6 +521,7 @@ def create_app() -> FastAPI:
     @app.post("/ask", response_model=AskResponse)
     def ask(
         payload: AskRequest,
+        background_tasks: BackgroundTasks,
         store: Annotated[SQLiteIndexStore, Depends(get_store)],
         embedder: Annotated[BaseEmbedder, Depends(get_embedder)],
         reranker: Annotated[BaseReranker, Depends(get_reranker)],
@@ -433,7 +530,7 @@ def create_app() -> FastAPI:
         cache: Annotated[AskResponseCache, Depends(get_ask_cache)],
     ) -> AskResponse:
         try:
-            return answer_with_cache(
+            response, trace_entry = _execute_ask_with_trace(
                 payload,
                 store=store,
                 embedder=embedder,
@@ -444,6 +541,33 @@ def create_app() -> FastAPI:
             )
         except (EmbeddingError, RerankerError, LLMClientError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        try:
+            store.record_query_log(trace_entry)
+        except Exception as exc:  # pragma: no cover - defensive logging guard
+            logger.warning("Failed to persist query_log %s: %s", trace_entry.trace_id, exc)
+
+        if settings.langfuse_public_key and settings.langfuse_secret_key:
+            background_tasks.add_task(
+                emit_langfuse_trace,
+                trace_entry,
+                public_key=settings.langfuse_public_key,
+                secret_key=settings.langfuse_secret_key,
+                host=settings.langfuse_host,
+            )
+        return response
+
+    @app.get("/admin/analytics", response_model=AnalyticsSummary)
+    def admin_analytics(
+        store: Annotated[SQLiteIndexStore, Depends(get_store)],
+        settings: Annotated[Settings, Depends(get_settings)],
+        x_sync_api_key: Annotated[str | None, Header()] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> AnalyticsSummary:
+        expected = settings.sync_api_key
+        if not expected or not x_sync_api_key or not hmac.compare_digest(x_sync_api_key, expected):
+            raise HTTPException(status_code=401, detail="Invalid or missing x-sync-api-key")
+        return store.get_analytics_summary(limit=limit)
 
     @app.post("/admin/sync", response_model=SyncRunStats)
     def admin_sync(

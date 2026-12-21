@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import numpy as np
 from fastapi.testclient import TestClient
 
@@ -25,9 +26,10 @@ from mintmystory_rag.llm import (
 )
 from mintmystory_rag.qa import REFUSAL_ANSWER
 from mintmystory_rag.reranker import BaseReranker
-from mintmystory_rag.schemas import ChunkInput
+from mintmystory_rag.schemas import ChunkInput, QueryLogEntry
 from mintmystory_rag.storage import SQLiteIndexStore
 from mintmystory_rag.sync import sync_chunks
+from mintmystory_rag.tracing import emit_langfuse_trace
 
 
 class TinyEmbedder(BaseEmbedder):
@@ -414,3 +416,82 @@ def test_greetings_and_thanks_bypass_gate1_with_zero_tokens(tmp_path: Path) -> N
     assert oos.status_code == 200
     assert oos.json()["grounded"] is False
     assert oos.json()["answer"] == REFUSAL_ANSWER
+
+
+def test_admin_analytics_endpoint_and_langfuse_tracer(tmp_path: Path) -> None:
+    embedder = CountingEmbedder()
+    store = _pricing_store(tmp_path, embedder)
+    chunks, _ = store.load_chunks_and_embeddings()
+    llm = StubQALLM(target_chunk_id=chunks[0].chunk_id)
+    settings = Settings(
+        sqlite_db_path=tmp_path / "warm.db",
+        sync_api_key="analytics-secret",
+        ask_min_dense_score=0.35,
+    )
+    app = create_app()
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_embedder] = lambda: embedder
+    app.dependency_overrides[get_reranker] = lambda: TinyReranker()
+    app.dependency_overrides[get_llm_client] = lambda: llm
+    app.dependency_overrides[get_settings] = lambda: settings
+    client = TestClient(app)
+
+    # Unauthorized request is rejected
+    assert client.get("/admin/analytics").status_code == 401
+
+    # Generate 1 grounded, 1 cache hit, and 1 out-of-scope refusal
+    r1 = client.post("/ask", json={"question": "What pricing plans exist?", "mode": "dense"})
+    r2 = client.post("/ask", json={"question": "what pricing plans exist", "mode": "dense"})
+    r3 = client.post("/ask", json={"question": "Weather on Mars?", "mode": "dense"})
+    assert r1.json()["trace_id"].startswith("tr_")
+    assert r2.json()["trace_id"] != r1.json()["trace_id"]
+    assert r3.json()["grounded"] is False
+
+    res = client.get("/admin/analytics", headers={"x-sync-api-key": "analytics-secret"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_queries"] == 3
+    assert data["grounded_count"] == 2
+    assert data["refusal_count"] == 1
+    assert data["cache_hit_count"] == 1
+    assert data["recent_refusals"][0]["question"] == "Weather on Mars?"
+
+    # Langfuse tracer: no-op when unconfigured, posts ingestion batch when configured
+    sample_entry = QueryLogEntry(
+        trace_id="tr_test123",
+        created_at="2026-12-22T00:00:00+00:00",
+        question="What pricing plans exist?",
+        normalized_question="what pricing plans exist",
+        mode="dense",
+        cache_hit=False,
+        top_dense_score=0.82,
+        cited_chunk_ids=["chk_1"],
+        grounded=True,
+        llm_model="gemini-3.5-flash-lite",
+        prompt_tokens=100,
+        completion_tokens=20,
+        latency_ms=150.0,
+        answer_preview="Starter Pack is $0.96.",
+    )
+    assert emit_langfuse_trace(sample_entry, public_key="", secret_key="") is False
+
+    captured: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/public/ingestion"
+        assert request.headers["authorization"].startswith("Basic ")
+        captured.append(json.loads(request.content.decode()))
+        return httpx.Response(207, json={"successes": []}, request=request)
+
+    ok = emit_langfuse_trace(
+        sample_entry,
+        public_key="pk-lf-test",
+        secret_key="sk-lf-test",
+        host="https://cloud.langfuse.com",
+        transport=httpx.MockTransport(handler),
+    )
+    assert ok is True
+    assert len(captured) == 1
+    batch = captured[0]["batch"]
+    assert isinstance(batch, list)
+    assert len(batch) == 2
