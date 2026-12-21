@@ -28,6 +28,21 @@ def main() -> None:
         type=str,
         default=f"{settings.site_base_url.rstrip('/')}/sitemap.xml",
     )
+    parser.add_argument(
+        "--origin-override",
+        type=str,
+        default=None,
+        help=(
+            "Fetch sitemap pages from this origin (e.g. http://localhost:3000) "
+            "while storing canonical https://mintmystory.com URLs in citations."
+        ),
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=None,
+        help="Seconds between page fetches (defaults to 0.05 with --origin-override, else 1.5).",
+    )
     parser.add_argument("--max-pages", type=int, default=100)
     parser.add_argument("--db", type=Path, default=settings.sqlite_db_path)
     parser.add_argument(
@@ -38,7 +53,13 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.source == "sitemap":
-        inputs = load_sitemap_site_chunks(args.sitemap_url, max_pages=args.max_pages)
+        delay_s = args.delay if args.delay is not None else (0.05 if args.origin_override else 1.5)
+        inputs = load_sitemap_site_chunks(
+            args.sitemap_url,
+            max_pages=args.max_pages,
+            delay_s=delay_s,
+            origin_override=args.origin_override,
+        )
         run_label = "site_sitemap"
     else:
         inputs = load_mintmystory_site_chunks(args.web_src, base_url=args.base_url)

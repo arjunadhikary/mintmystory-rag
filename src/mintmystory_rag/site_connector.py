@@ -15,10 +15,16 @@ from mintmystory_rag.schemas import ChunkInput
 
 logger = logging.getLogger(__name__)
 
-# Routes handled by Postgres catalog_connector.py (skip during sitemap HTML crawl)
+# Routes handled by Postgres catalog_connector.py or interactive app flows
+# (skip during sitemap HTML crawl so we only index product/docs/blog pages)
 SITEMAP_SKIP_PREFIXES: tuple[str, ...] = (
+    "/@",
     "/story/",
+    "/stories",
+    "/story-directory",
     "/series/",
+    "/explore",
+    "/create",
     "/profile/",
     "/api/",
     "/admin",
@@ -385,33 +391,57 @@ def _polite_get(
     raise RuntimeError("unreachable")
 
 
+def rewrite_fetch_origin(canonical_url: str, origin_override: str | None) -> str:
+    """Rewrite scheme+host for fetching (e.g. http://localhost:3000) while keeping path/query."""
+    if not origin_override:
+        return canonical_url
+    parsed = urlparse(canonical_url)
+    base = origin_override.rstrip("/")
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{base}{path}{query}"
+
+
 def load_sitemap_site_chunks(
     sitemap_url: str,
     *,
     timeout: float = 20.0,
     max_pages: int = 100,
     delay_s: float = 1.5,
+    origin_override: str | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> list[ChunkInput]:
-    """Crawl rendered HTML pages listed in sitemap.xml (captures SSR/CMS/nested components)."""
+    """Crawl rendered HTML pages listed in sitemap.xml (captures SSR/CMS/nested components).
+
+    When ``origin_override`` is set (e.g. ``http://localhost:3000``), HTTP requests hit the
+    local Next.js build while stored citation ``url`` values stay canonical (from ``<loc>``).
+    """
     headers = {"User-Agent": CRAWLER_USER_AGENT}
-    with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
+    with httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        headers=headers,
+        transport=transport,
+    ) as client:
         sm_resp = _polite_get(client, sitemap_url)
         urls = [u for u in parse_sitemap_urls(sm_resp.text) if should_crawl_sitemap_url(u)]
 
         chunks: list[ChunkInput] = []
-        for url in urls[:max_pages]:
+        for canonical_url in urls[:max_pages]:
+            fetch_url = rewrite_fetch_origin(canonical_url, origin_override)
             try:
-                time.sleep(delay_s)
-                page_resp = _polite_get(client, url)
+                if delay_s > 0:
+                    time.sleep(delay_s)
+                page_resp = _polite_get(client, fetch_url)
             except httpx.HTTPError as exc:
-                logger.warning("Skipping %s during sitemap crawl: %s", url, exc)
+                logger.warning("Skipping %s during sitemap crawl: %s", fetch_url, exc)
                 continue
 
             title, body = extract_html_page_text(page_resp.text)
             if len(body) < 40:
                 continue
 
-            path = urlparse(url).path.strip("/") or "home"
+            path = urlparse(canonical_url).path.strip("/") or "home"
             doc_id = f"site_{re.sub(r'[^a-zA-Z0-9]+', '_', path).strip('_') or 'home'}"
             resolved_title = title or f"MintMyStory — {path}"
 
@@ -422,7 +452,7 @@ def load_sitemap_site_chunks(
                         source_type="site_page",
                         chunk_index=idx,
                         title=resolved_title,
-                        url=url,
+                        url=canonical_url,
                         section=f"/{path} (part {idx + 1})",
                         text=window,
                         metadata={"route": f"/{path}", "ingested_via": "sitemap"},

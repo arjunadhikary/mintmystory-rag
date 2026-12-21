@@ -14,7 +14,9 @@ from mintmystory_rag.site_connector import (
     extract_html_page_text,
     extract_pricing_plans_chunks,
     extract_tsx_page_text,
+    load_sitemap_site_chunks,
     parse_sitemap_urls,
+    rewrite_fetch_origin,
     should_crawl_sitemap_url,
     split_words_with_overlap,
 )
@@ -231,3 +233,54 @@ def test_polite_get_gives_up_instead_of_hammering(monkeypatch: pytest.MonkeyPatc
         _polite_get(client, "https://example.com/sitemap.xml", max_retries=2)
 
     assert calls["n"] == 3
+
+
+def test_sitemap_origin_override_and_at_prefix_filtering() -> None:
+    assert not should_crawl_sitemap_url("https://mintmystory.com/@arjun-adhikari/some-story-123")
+    assert not should_crawl_sitemap_url("https://mintmystory.com/@arjun-adhikari")
+    assert not should_crawl_sitemap_url("https://mintmystory.com/stories/fantasy")
+    assert not should_crawl_sitemap_url("https://mintmystory.com/create/custom")
+    assert should_crawl_sitemap_url("https://mintmystory.com/pricing")
+    assert should_crawl_sitemap_url("https://mintmystory.com/blog/engineering-ai-safety")
+
+    assert (
+        rewrite_fetch_origin("https://mintmystory.com/pricing", "http://localhost:3000")
+        == "http://localhost:3000/pricing"
+    )
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://mintmystory.com/pricing</loc></url>
+      <url><loc>https://mintmystory.com/@arjun-adhikari/some-story</loc></url>
+    </urlset>
+    """
+    fetched_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        fetched_urls.append(str(request.url))
+        if request.url.path == "/sitemap.xml":
+            return httpx.Response(200, text=xml, request=request)
+        if request.url.path == "/pricing":
+            html_page = (
+                "<html><head><title>Pricing | MintMyStory</title></head>"
+                "<body><main><h1>Pricing Plans</h1>"
+                "<p>Starter Pack includes 200 tokens for $0.96 with full illustrations.</p>"
+                "</main></body></html>"
+            )
+            return httpx.Response(200, text=html_page, request=request)
+        return httpx.Response(404, request=request)
+
+    chunks = load_sitemap_site_chunks(
+        "http://localhost:3000/sitemap.xml",
+        delay_s=0.0,
+        origin_override="http://localhost:3000",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert fetched_urls == [
+        "http://localhost:3000/sitemap.xml",
+        "http://localhost:3000/pricing",
+    ]
+    assert len(chunks) == 1
+    assert chunks[0].url == "https://mintmystory.com/pricing"
+    assert "Starter Pack includes 200 tokens" in chunks[0].text
