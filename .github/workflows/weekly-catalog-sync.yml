@@ -1,0 +1,20 @@
+name: Weekly MintMyStory Catalog Sync
+
+on:
+  schedule:
+    # Runs every Saturday at 23:00 UTC (end of Saturday)
+    - cron: "0 23 * * 6"
+  workflow_dispatch:
+
+jobs:
+  sync-catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger incremental catalog sync on RAG service
+        env:
+          RAG_SERVICE_URL: ${{ secrets.RAG_SERVICE_URL }}
+          SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
+        run: |
+          curl --fail-with-body -X POST "${RAG_SERVICE_URL}/admin/sync" \
+            -H "x-sync-api-key: ${SYNC_API_KEY}" \
+            -H "Content-Type: application/json"

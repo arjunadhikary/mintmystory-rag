@@ -1,0 +1,14 @@
+services:
+  mintmystory-rag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      SQLITE_DB_PATH: /app/data/knowledge_index.db
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
