@@ -6,10 +6,23 @@ from pathlib import Path
 import numpy as np
 from fastapi.testclient import TestClient
 
-from mintmystory_rag.api import create_app, get_embedder, get_llm_client, get_reranker, get_store
+from mintmystory_rag.api import (
+    AskResponseCache,
+    create_app,
+    get_embedder,
+    get_llm_client,
+    get_reranker,
+    get_store,
+    warm_ask_cache,
+)
 from mintmystory_rag.config import Settings, get_settings
 from mintmystory_rag.embeddings import BaseEmbedder
-from mintmystory_rag.llm import BaseLLMClient, LLMResponse
+from mintmystory_rag.llm import (
+    BaseLLMClient,
+    FallbackLLMClient,
+    LLMClientError,
+    LLMResponse,
+)
 from mintmystory_rag.qa import REFUSAL_ANSWER
 from mintmystory_rag.reranker import BaseReranker
 from mintmystory_rag.schemas import ChunkInput
@@ -150,3 +163,218 @@ def test_retrieve_ask_refusal_demo_and_admin_auth(tmp_path: Path) -> None:
     # 5. Admin sync rejects missing/wrong API key
     unauth = client.post("/admin/sync", headers={"x-sync-api-key": "wrong"})
     assert unauth.status_code == 401
+
+
+class FailingLLM(BaseLLMClient):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float = 0.0,
+        json_mode: bool = False,
+        seed: int | None = None,
+    ) -> LLMResponse:
+        self.calls += 1
+        raise LLMClientError("Primary rate limit 429")
+
+
+class CountingEmbedder(TinyEmbedder):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed_texts(self, texts: list[str]) -> np.ndarray:
+        self.calls += 1
+        return super().embed_texts(texts)
+
+
+def test_fallback_llm_client_fails_over_on_error() -> None:
+    primary = FailingLLM()
+    secondary = StubQALLM(target_chunk_id="chk_123")
+    client = FallbackLLMClient(primary=primary, fallback=secondary)
+
+    resp = client.complete("sys", "user", json_mode=True)
+
+    assert primary.calls == 1
+    assert secondary.calls == 1
+    assert resp.model == "stub"
+
+
+def test_ask_response_cache_normalizes_and_invalidates_on_index_change(tmp_path: Path) -> None:
+    store = SQLiteIndexStore(tmp_path / "cache.db")
+    embedder = CountingEmbedder()
+    base_inputs = [
+        ChunkInput(
+            doc_id="pricing",
+            source_type="site_page",
+            title="MintMyStory Pricing",
+            url="https://mintmystory.com/pricing",
+            section="Plans",
+            text="Pro plan costs $19.99 per month.",
+        ),
+    ]
+    sync_chunks(
+        store,
+        embedder,
+        source_types=["site_page"],
+        incoming_inputs=base_inputs,
+        run_label="init",
+    )
+    chunks, _ = store.load_chunks_and_embeddings()
+    llm = StubQALLM(target_chunk_id=chunks[0].chunk_id)
+    embedder.calls = 0
+
+    test_settings = Settings(
+        sqlite_db_path=tmp_path / "cache.db",
+        ask_min_dense_score=0.35,
+        ask_cache_ttl_seconds=3600,
+    )
+    app = create_app()
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_embedder] = lambda: embedder
+    app.dependency_overrides[get_reranker] = lambda: TinyReranker()
+    app.dependency_overrides[get_llm_client] = lambda: llm
+    app.dependency_overrides[get_settings] = lambda: test_settings
+
+    client = TestClient(app)
+
+    r1 = client.post("/ask", json={"question": "What pricing plans does MintMyStory offer?"})
+    assert r1.status_code == 200
+    assert llm.calls == 1
+    assert embedder.calls == 1
+    assert r1.json()["prompt_tokens"] == 80
+
+    # Normalized repeat hits cache: zero extra embedder or LLM calls
+    r2 = client.post("/ask", json={"question": "  what pricing plans does mintmystory offer  "})
+    assert r2.status_code == 200
+    assert llm.calls == 1
+    assert embedder.calls == 1
+    assert r2.json()["prompt_tokens"] == 0
+    assert r2.json()["completion_tokens"] == 0
+    assert r2.json()["question"] == "what pricing plans does mintmystory offer"
+
+    # Updating the index bumps index_version() and invalidates cached responses
+    updated_inputs = [
+        *base_inputs,
+        ChunkInput(
+            doc_id="starter",
+            source_type="site_page",
+            title="Starter Pack",
+            url="https://mintmystory.com/pricing",
+            section="Starter",
+            text="Starter pack costs $0.96 one time.",
+        ),
+    ]
+    sync_chunks(
+        store,
+        embedder,
+        source_types=["site_page"],
+        incoming_inputs=updated_inputs,
+        run_label="update",
+    )
+    embedder.calls = 0
+
+    r3 = client.post("/ask", json={"question": "What pricing plans does MintMyStory offer?"})
+    assert r3.status_code == 200
+    assert llm.calls == 2
+    assert embedder.calls == 1
+    assert r3.json()["prompt_tokens"] == 80
+
+
+def _pricing_store(tmp_path: Path, embedder: BaseEmbedder) -> SQLiteIndexStore:
+    store = SQLiteIndexStore(tmp_path / "warm.db")
+    sync_chunks(
+        store,
+        embedder,
+        source_types=["site_page"],
+        incoming_inputs=[
+            ChunkInput(
+                doc_id="pricing",
+                source_type="site_page",
+                title="MintMyStory Pricing",
+                url="https://mintmystory.com/pricing",
+                section="Plans",
+                text="Pro plan costs $19.99 per month.",
+            )
+        ],
+        run_label="init",
+    )
+    return store
+
+
+def test_warm_ask_cache_prefills_so_the_first_visitor_hits_the_cache(tmp_path: Path) -> None:
+    embedder = CountingEmbedder()
+    store = _pricing_store(tmp_path, embedder)
+    chunks, _ = store.load_chunks_and_embeddings()
+    llm = StubQALLM(target_chunk_id=chunks[0].chunk_id)
+    settings = Settings(sqlite_db_path=tmp_path / "warm.db", ask_min_dense_score=0.35)
+    cache = AskResponseCache(max_entries=16, ttl_seconds=3600)
+    question = "What pricing plans does MintMyStory offer?"
+
+    warmed = warm_ask_cache(
+        store=store,
+        embedder=embedder,
+        settings=settings,
+        cache=cache,
+        llm_client=llm,
+        questions=(question,),
+    )
+    assert warmed == 1
+    assert llm.calls == 1
+
+    # Same cache attached to the app: the widget's request (dense, top_k=5, no rerank) is a hit.
+    app = create_app()
+    app.state.ask_cache = cache
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_embedder] = lambda: embedder
+    app.dependency_overrides[get_reranker] = lambda: TinyReranker()
+    app.dependency_overrides[get_llm_client] = lambda: llm
+    app.dependency_overrides[get_settings] = lambda: settings
+    client = TestClient(app)
+
+    embedder.calls = 0
+    resp = client.post(
+        "/ask",
+        json={"question": question, "top_k": 5, "mode": "dense", "rerank": False},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["prompt_tokens"] == 0
+    assert llm.calls == 1
+    assert embedder.calls == 0
+
+    # Warming again is free: everything is already cached.
+    warm_ask_cache(
+        store=store,
+        embedder=embedder,
+        settings=settings,
+        cache=cache,
+        llm_client=llm,
+        questions=(question,),
+    )
+    assert llm.calls == 1
+
+
+def test_warm_ask_cache_stops_at_first_provider_error(tmp_path: Path) -> None:
+    embedder = CountingEmbedder()
+    store = _pricing_store(tmp_path, embedder)
+    failing = FailingLLM()
+    settings = Settings(sqlite_db_path=tmp_path / "warm.db", ask_min_dense_score=0.35)
+    cache = AskResponseCache(max_entries=16, ttl_seconds=3600)
+
+    warmed = warm_ask_cache(
+        store=store,
+        embedder=embedder,
+        settings=settings,
+        cache=cache,
+        llm_client=failing,
+        questions=(
+            "What pricing plans does MintMyStory offer?",
+            "What is the pro plan price?",
+        ),
+    )
+
+    assert warmed == 0
+    assert failing.calls == 1  # did not keep hammering the failing provider

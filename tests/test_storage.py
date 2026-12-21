@@ -65,3 +65,32 @@ def test_sqlite_index_store_embeddings_diff_and_sync_runs(tmp_path: Path) -> Non
     runs = store.list_sync_runs()
     assert len(runs) == 1
     assert runs[0].run_id == "sync_001"
+
+
+def test_index_version_changes_only_when_chunks_change_and_is_shared(tmp_path: Path) -> None:
+    db = tmp_path / "version.db"
+    store = SQLiteIndexStore(db)
+    other_process_view = SQLiteIndexStore(db)
+    assert store.index_version() == "0"
+
+    chunk = ChunkInput(
+        doc_id="pricing",
+        source_type="site_page",
+        chunk_index=0,
+        title="Pricing",
+        url="https://mintmystory.com/pricing",
+        section="Plans",
+        text="Starter and Pro plans available.",
+    ).to_chunk("2026-12-13T00:00:00Z")
+
+    store.upsert_chunks([chunk], embeddings=np.array([[1.0, 0.0]], dtype=np.float32))
+    after_upsert = store.index_version()
+    assert after_upsert == "1"
+    # A separate store instance (e.g. the sync CLI) sees the same persisted version.
+    assert other_process_view.index_version() == after_upsert
+
+    # Deleting nothing must not invalidate caches; deleting a chunk must.
+    assert store.delete_chunks(["chk_missing"]) == 0
+    assert store.index_version() == after_upsert
+    assert store.delete_chunks([chunk.chunk_id]) == 1
+    assert store.index_version() == "2"

@@ -218,6 +218,41 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         )
 
 
+class FallbackLLMClient(BaseLLMClient):
+    """Wraps a primary LLM client and fails over to a secondary provider on LLMClientError."""
+
+    def __init__(self, primary: BaseLLMClient, fallback: BaseLLMClient) -> None:
+        self.primary = primary
+        self.fallback = fallback
+
+    def complete(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float = 0.0,
+        json_mode: bool = False,
+        seed: int | None = None,
+    ) -> LLMResponse:
+        try:
+            return self.primary.complete(
+                system_prompt,
+                user_prompt,
+                temperature=temperature,
+                json_mode=json_mode,
+                seed=seed,
+            )
+        except LLMClientError as exc:
+            logger.warning("Primary LLM failed (%s); failing over to fallback LLM.", exc)
+            return self.fallback.complete(
+                system_prompt,
+                user_prompt,
+                temperature=temperature,
+                json_mode=json_mode,
+                seed=seed,
+            )
+
+
 def create_llm_client(
     provider: str,
     model: str,

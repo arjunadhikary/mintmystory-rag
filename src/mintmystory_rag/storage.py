@@ -42,7 +42,22 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     status TEXT NOT NULL,
     error_message TEXT
 );
+
+CREATE TABLE IF NOT EXISTS index_meta (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
 """
+
+
+def _bump_index_version(conn: sqlite3.Connection) -> None:
+    """Increment the persisted index version inside the caller's transaction."""
+    conn.execute(
+        """
+        INSERT INTO index_meta (key, value) VALUES ('version', 1)
+        ON CONFLICT(key) DO UPDATE SET value = value + 1
+        """
+    )
 
 
 class SQLiteIndexStore:
@@ -143,6 +158,7 @@ class SQLiteIndexStore:
                 """,
                 rows,
             )
+            _bump_index_version(conn)
 
     def delete_chunks(self, chunk_ids: Sequence[str]) -> int:
         if not chunk_ids:
@@ -153,7 +169,10 @@ class SQLiteIndexStore:
                 f"DELETE FROM chunks WHERE chunk_id IN ({placeholders})",
                 tuple(chunk_ids),
             )
-            return int(cur.rowcount)
+            deleted = int(cur.rowcount)
+            if deleted > 0:
+                _bump_index_version(conn)
+            return deleted
 
     def load_chunks_and_embeddings(
         self,
@@ -216,6 +235,16 @@ class SQLiteIndexStore:
                 "SELECT source_type, COUNT(*) AS cnt FROM chunks GROUP BY source_type"
             ).fetchall()
         return {str(row["source_type"]): int(row["cnt"]) for row in rows}
+
+    def index_version(self) -> str:
+        """Return a counter that changes whenever any chunk is added, updated or deleted.
+
+        It is persisted in SQLite, so a sync run from another process (CLI or cron) also
+        invalidates caches held by the API process.
+        """
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM index_meta WHERE key = 'version'").fetchone()
+        return str(int(row["value"])) if row is not None else "0"
 
     def record_sync_run(self, stats: SyncRunStats) -> None:
         with self._connect() as conn:

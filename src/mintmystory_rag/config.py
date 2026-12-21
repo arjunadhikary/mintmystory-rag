@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = ""
 
+    # Fallback LLM (used automatically when primary LLM fails, e.g. Gemini 429 -> Groq)
+    fallback_llm_provider: Literal["gemini", "openai_compatible"] = "openai_compatible"
+    fallback_llm_model: str = "qwen/qwen3.8-27b"
+    fallback_llm_api_key: str = ""
+    fallback_llm_base_url: str = "https://api.groq.com/openai/v1"
+
     # Cross-family Judge LLM (evaluation)
     judge_llm_provider: Literal["gemini", "openai_compatible"] = "openai_compatible"
     judge_llm_model: str = "qwen/qwen3.8-27b"
@@ -36,6 +42,8 @@ class Settings(BaseSettings):
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rrf_k: int = 60
     ask_min_dense_score: float = 0.55
+    ask_cache_ttl_seconds: int = 3600
+    ask_cache_max_entries: int = 256
 
     # Storage & sync
     sqlite_db_path: Path = Path("data/knowledge_index.db")

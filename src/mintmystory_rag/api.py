@@ -1,15 +1,26 @@
 from __future__ import annotations
 
 import hmac
+import logging
+import re
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Sequence
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from mintmystory_rag.catalog_connector import CatalogSyncError, fetch_public_catalog_chunks
 from mintmystory_rag.config import Settings, get_settings
 from mintmystory_rag.embeddings import BaseEmbedder, EmbeddingError, create_embedder
-from mintmystory_rag.llm import BaseLLMClient, LLMClientError, create_llm_client
+from mintmystory_rag.llm import (
+    BaseLLMClient,
+    FallbackLLMClient,
+    LLMClientError,
+    create_llm_client,
+)
 from mintmystory_rag.qa import answer_question
 from mintmystory_rag.reranker import BaseReranker, RerankerError, create_reranker
 from mintmystory_rag.retrieval import retrieve_chunks
@@ -119,6 +130,69 @@ DEMO_HTML = """<!doctype html>
 """
 
 
+logger = logging.getLogger(__name__)
+
+CacheKey = tuple[str, str, str, int, bool, tuple[str, ...]]
+
+# Starter questions offered by the chat widget (apps/web StoryAssistantWidget). They are
+# pre-computed after every sync so the first visitor gets an instant, zero-token answer.
+WARM_QUESTIONS: tuple[str, ...] = (
+    "What pricing plans does MintMyStory offer?",
+    "How does the token system work?",
+    "What is your refund policy?",
+    "Can I download my story as a PDF to print?",
+    "Do you use my child’s personal photos?",
+    "Do you have a story about a dragon?",
+    "Do you have a story about a dragon who bakes cinnamon treats?",
+    "Tell me about Maya's Starlight Adventures series.",
+    "Are there any stories about outer space?",
+)
+
+
+def normalize_question(question: str) -> str:
+    """Normalize repeated/starter questions for exact cache lookup without semantic collisions."""
+    collapsed = re.sub(r"\s+", " ", question.strip().lower())
+    return collapsed.rstrip("?!.")
+
+
+class AskResponseCache:
+    """Small thread-safe in-memory LRU+TTL cache keyed by index version and normalized question."""
+
+    def __init__(self, max_entries: int = 256, ttl_seconds: int = 3600) -> None:
+        self.max_entries = max_entries
+        self.ttl_seconds = ttl_seconds
+        self._entries: OrderedDict[CacheKey, tuple[float, AskResponse]] = OrderedDict()
+        # FastAPI runs sync endpoints in a thread pool, so access must be serialized.
+        self._lock = threading.Lock()
+
+    def get(self, key: CacheKey) -> AskResponse | None:
+        if self.ttl_seconds <= 0 or self.max_entries <= 0:
+            return None
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            expires_at, response = item
+            if time.monotonic() >= expires_at:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return response
+
+    def set(self, key: CacheKey, response: AskResponse) -> None:
+        if self.ttl_seconds <= 0 or self.max_entries <= 0:
+            return
+        with self._lock:
+            self._entries[key] = (time.monotonic() + self.ttl_seconds, response)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
 def get_store(settings: Annotated[Settings, Depends(get_settings)]) -> SQLiteIndexStore:
     return SQLiteIndexStore(settings.sqlite_db_path)
 
@@ -131,16 +205,157 @@ def get_reranker(settings: Annotated[Settings, Depends(get_settings)]) -> BaseRe
     return create_reranker(settings)
 
 
+def build_llm_client(settings: Settings) -> BaseLLMClient:
+    """Build the primary LLM client, wrapped with an automatic fallback when one is configured.
+
+    Raises ValueError when a required API key is missing.
+    """
+    primary = create_llm_client(
+        provider=settings.llm_provider,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        base_url=settings.llm_base_url,
+    )
+    if settings.fallback_llm_api_key:
+        fallback = create_llm_client(
+            provider=settings.fallback_llm_provider,
+            model=settings.fallback_llm_model,
+            api_key=settings.fallback_llm_api_key,
+            base_url=settings.fallback_llm_base_url,
+        )
+        return FallbackLLMClient(primary, fallback)
+    if settings.judge_llm_api_key and settings.llm_provider != settings.judge_llm_provider:
+        fallback = create_llm_client(
+            provider=settings.judge_llm_provider,
+            model=settings.judge_llm_model,
+            api_key=settings.judge_llm_api_key,
+            base_url=settings.judge_llm_base_url,
+        )
+        return FallbackLLMClient(primary, fallback)
+    return primary
+
+
 def get_llm_client(settings: Annotated[Settings, Depends(get_settings)]) -> BaseLLMClient:
     try:
-        return create_llm_client(
-            provider=settings.llm_provider,
-            model=settings.llm_model,
-            api_key=settings.llm_api_key,
-            base_url=settings.llm_base_url,
-        )
+        return build_llm_client(settings)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+_cache_init_lock = threading.Lock()
+
+
+def get_ask_cache(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AskResponseCache:
+    """Return the app's response cache, creating it from the injected settings on first use."""
+    cache = getattr(request.app.state, "ask_cache", None)
+    if cache is None:
+        with _cache_init_lock:
+            cache = getattr(request.app.state, "ask_cache", None)
+            if cache is None:
+                cache = AskResponseCache(
+                    max_entries=settings.ask_cache_max_entries,
+                    ttl_seconds=settings.ask_cache_ttl_seconds,
+                )
+                request.app.state.ask_cache = cache
+    return cache
+
+
+def answer_with_cache(
+    payload: AskRequest,
+    *,
+    store: SQLiteIndexStore,
+    embedder: BaseEmbedder,
+    llm_client: BaseLLMClient,
+    settings: Settings,
+    cache: AskResponseCache,
+    reranker: BaseReranker | None = None,
+) -> AskResponse:
+    """Answer a question; repeats on the same index version need 0 embedding/LLM calls."""
+    started = time.perf_counter()
+    key: CacheKey = (
+        store.index_version(),
+        normalize_question(payload.question),
+        payload.mode,
+        payload.top_k,
+        payload.rerank,
+        tuple(sorted(payload.source_types or [])),
+    )
+    cached = cache.get(key)
+    if cached is not None:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return cached.model_copy(
+            update={
+                "question": payload.question,
+                "latency_ms": round(elapsed_ms, 2),
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            }
+        )
+
+    chunks, embeddings = store.load_chunks_and_embeddings(source_types=payload.source_types)
+    scored = retrieve_chunks(
+        query=payload.question,
+        chunks=chunks,
+        mode=payload.mode,
+        top_k=payload.top_k,
+        rerank=payload.rerank,
+        embedder=embedder if payload.mode in ("dense", "hybrid") else None,
+        reranker=reranker if payload.rerank else None,
+        rrf_k=settings.rrf_k,
+        chunk_embeddings=embeddings,
+    )
+    response = answer_question(
+        question=payload.question,
+        scored_chunks=scored,
+        llm_client=llm_client,
+        min_dense_score=settings.ask_min_dense_score,
+    )
+    cache.set(key, response)
+    return response
+
+
+def warm_ask_cache(
+    *,
+    store: SQLiteIndexStore,
+    embedder: BaseEmbedder,
+    settings: Settings,
+    cache: AskResponseCache,
+    llm_client: BaseLLMClient | None = None,
+    questions: Sequence[str] = WARM_QUESTIONS,
+) -> int:
+    """Best-effort pre-fill of the widget's starter questions; returns how many are cached.
+
+    Uses the same parameters as the NestJS gateway (dense, top_k=5, no rerank) so the cache keys
+    match. Questions already cached cost nothing, so an unchanged index re-warms for free. It
+    stops at the first provider error instead of hammering a rate-limited API.
+    """
+    if cache.ttl_seconds <= 0 or cache.max_entries <= 0:
+        return 0
+    try:
+        client = llm_client or build_llm_client(settings)
+    except ValueError as exc:
+        logger.warning("Skipping cache warm-up: %s", exc)
+        return 0
+
+    warmed = 0
+    for question in questions:
+        try:
+            answer_with_cache(
+                AskRequest(question=question, top_k=5, mode="dense", rerank=False),
+                store=store,
+                embedder=embedder,
+                llm_client=client,
+                settings=settings,
+                cache=cache,
+            )
+            warmed += 1
+        except (EmbeddingError, LLMClientError) as exc:
+            logger.warning("Cache warm-up stopped after %d question(s): %s", warmed, exc)
+            break
+    return warmed
 
 
 def create_app() -> FastAPI:
@@ -202,34 +417,28 @@ def create_app() -> FastAPI:
         reranker: Annotated[BaseReranker, Depends(get_reranker)],
         llm_client: Annotated[BaseLLMClient, Depends(get_llm_client)],
         settings: Annotated[Settings, Depends(get_settings)],
+        cache: Annotated[AskResponseCache, Depends(get_ask_cache)],
     ) -> AskResponse:
-        chunks, embeddings = store.load_chunks_and_embeddings(source_types=payload.source_types)
         try:
-            scored = retrieve_chunks(
-                query=payload.question,
-                chunks=chunks,
-                mode=payload.mode,
-                top_k=payload.top_k,
-                rerank=payload.rerank,
-                embedder=embedder if payload.mode in ("dense", "hybrid") else None,
-                reranker=reranker if payload.rerank else None,
-                rrf_k=settings.rrf_k,
-                chunk_embeddings=embeddings,
-            )
-            return answer_question(
-                question=payload.question,
-                scored_chunks=scored,
+            return answer_with_cache(
+                payload,
+                store=store,
+                embedder=embedder,
                 llm_client=llm_client,
-                min_dense_score=settings.ask_min_dense_score,
+                settings=settings,
+                cache=cache,
+                reranker=reranker,
             )
         except (EmbeddingError, RerankerError, LLMClientError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.post("/admin/sync", response_model=SyncRunStats)
     def admin_sync(
+        background_tasks: BackgroundTasks,
         store: Annotated[SQLiteIndexStore, Depends(get_store)],
         embedder: Annotated[BaseEmbedder, Depends(get_embedder)],
         settings: Annotated[Settings, Depends(get_settings)],
+        cache: Annotated[AskResponseCache, Depends(get_ask_cache)],
         x_sync_api_key: Annotated[str | None, Header()] = None,
     ) -> SyncRunStats:
         expected = settings.sync_api_key
@@ -241,13 +450,23 @@ def create_app() -> FastAPI:
                 database_url=settings.database_url,
                 base_url=settings.site_base_url,
             )
-            return sync_chunks(
+            stats = sync_chunks(
                 store,
                 embedder,
                 source_types=["story", "series"],
                 incoming_inputs=inputs,
                 run_label="weekly_catalog_api",
             )
+            # No cache.clear(): any change bumps index_version(), so stale entries can never match.
+            # Warm after the response is sent; questions that are still cached cost nothing.
+            background_tasks.add_task(
+                warm_ask_cache,
+                store=store,
+                embedder=embedder,
+                settings=settings,
+                cache=cache,
+            )
+            return stats
         except (CatalogSyncError, EmbeddingError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
