@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
 
 
+DEFAULT_RETRY_BACKOFFS: tuple[float, ...] = (0.0, 10.0, 20.0, 40.0, 60.0)
+
+
 def _post_with_retry(
     url: str,
     *,
@@ -19,19 +22,20 @@ def _post_with_retry(
     headers: dict[str, str],
     timeout: float,
     provider_label: str,
+    backoffs: tuple[float, ...] = DEFAULT_RETRY_BACKOFFS,
 ) -> tuple[dict[str, Any], float]:
     """POST JSON with exponential backoff on transient 429/5xx responses."""
-    backoffs = (0.0, 10.0, 20.0, 40.0, 60.0)
     last_exc: Exception | None = None
-    for wait in backoffs:
+    for idx, wait in enumerate(backoffs):
         if wait > 0:
-            logger.warning("%s rate-limited; retrying in %.0fs...", provider_label, wait)
+            logger.warning("%s rate-limited; retrying in %.1fs...", provider_label, wait)
             time.sleep(wait)
         start = time.perf_counter()
+        is_last = idx == len(backoffs) - 1
         try:
             with httpx.Client(timeout=timeout) as client:
                 response = client.post(url, json=payload, headers=headers)
-                if response.status_code in RETRYABLE_STATUS_CODES and wait < backoffs[-1]:
+                if response.status_code in RETRYABLE_STATUS_CODES and not is_last:
                     last_exc = httpx.HTTPStatusError(
                         f"HTTP {response.status_code}",
                         request=response.request,
@@ -43,7 +47,7 @@ def _post_with_retry(
                 return response.json(), latency_ms
         except httpx.HTTPError as exc:
             last_exc = exc
-            if wait == backoffs[-1]:
+            if is_last:
                 raise LLMClientError(f"{provider_label} request failed: {exc}") from exc
     raise LLMClientError(f"{provider_label} request failed: {last_exc}")
 
@@ -89,12 +93,14 @@ class GeminiLLMClient(BaseLLMClient):
         api_key: str,
         model: str = "gemini-3.5-flash-lite",
         timeout: float = 60.0,
+        backoffs: tuple[float, ...] = DEFAULT_RETRY_BACKOFFS,
     ) -> None:
         if not api_key:
             raise ValueError("GeminiLLMClient requires a non-empty api_key")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.backoffs = backoffs
 
     def complete(
         self,
@@ -128,6 +134,7 @@ class GeminiLLMClient(BaseLLMClient):
             headers=headers,
             timeout=self.timeout,
             provider_label="Gemini",
+            backoffs=self.backoffs,
         )
 
         candidates = data.get("candidates") or []
@@ -157,6 +164,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         model: str,
         base_url: str = "https://api.openai.com/v1",
         timeout: float = 60.0,
+        backoffs: tuple[float, ...] = DEFAULT_RETRY_BACKOFFS,
     ) -> None:
         if not api_key:
             raise ValueError("OpenAICompatibleLLMClient requires a non-empty api_key")
@@ -164,6 +172,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.backoffs = backoffs
 
     def complete(
         self,
@@ -199,6 +208,7 @@ class OpenAICompatibleLLMClient(BaseLLMClient):
             headers=headers,
             timeout=self.timeout,
             provider_label="OpenAI-compatible",
+            backoffs=self.backoffs,
         )
 
         choices = data.get("choices") or []
@@ -258,11 +268,20 @@ def create_llm_client(
     model: str,
     api_key: str,
     base_url: str = "",
+    *,
+    timeout: float = 60.0,
+    backoffs: tuple[float, ...] = DEFAULT_RETRY_BACKOFFS,
 ) -> BaseLLMClient:
     """Factory that builds a concrete LLM client from provider settings."""
     if provider == "gemini":
-        return GeminiLLMClient(api_key=api_key, model=model)
+        return GeminiLLMClient(api_key=api_key, model=model, timeout=timeout, backoffs=backoffs)
     if provider == "openai_compatible":
         resolved_base = base_url or "https://api.openai.com/v1"
-        return OpenAICompatibleLLMClient(api_key=api_key, model=model, base_url=resolved_base)
+        return OpenAICompatibleLLMClient(
+            api_key=api_key,
+            model=model,
+            base_url=resolved_base,
+            timeout=timeout,
+            backoffs=backoffs,
+        )
     raise ValueError(f"Unsupported LLM provider: {provider!r}")

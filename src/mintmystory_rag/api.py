@@ -211,30 +211,45 @@ def get_reranker(settings: Annotated[Settings, Depends(get_settings)]) -> BaseRe
 
 
 def build_llm_client(settings: Settings) -> BaseLLMClient:
-    """Build the primary LLM client, wrapped with an automatic fallback when one is configured.
+    """Build the primary LLM client, wrapped with fast failover when a secondary is configured.
 
-    Raises ValueError when a required API key is missing.
+    When a fallback provider (e.g. Groq) is configured, the primary client fails fast on 429/5xx
+    instead of sleeping 10-60s so interactive /ask requests complete well inside gateway timeouts.
     """
+    has_explicit_fallback = bool(settings.fallback_llm_api_key)
+    has_judge_fallback = bool(
+        settings.judge_llm_api_key and settings.llm_provider != settings.judge_llm_provider
+    )
+    has_fallback = has_explicit_fallback or has_judge_fallback
+    primary_backoffs = (0.0,) if has_fallback else (0.0, 1.5)
+    primary_timeout = 6.0 if has_fallback else 15.0
+
     primary = create_llm_client(
         provider=settings.llm_provider,
         model=settings.llm_model,
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
+        timeout=primary_timeout,
+        backoffs=primary_backoffs,
     )
-    if settings.fallback_llm_api_key:
+    if has_explicit_fallback:
         fallback = create_llm_client(
             provider=settings.fallback_llm_provider,
             model=settings.fallback_llm_model,
             api_key=settings.fallback_llm_api_key,
             base_url=settings.fallback_llm_base_url,
+            timeout=10.0,
+            backoffs=(0.0, 1.0),
         )
         return FallbackLLMClient(primary, fallback)
-    if settings.judge_llm_api_key and settings.llm_provider != settings.judge_llm_provider:
+    if has_judge_fallback:
         fallback = create_llm_client(
             provider=settings.judge_llm_provider,
             model=settings.judge_llm_model,
             api_key=settings.judge_llm_api_key,
             base_url=settings.judge_llm_base_url,
+            timeout=10.0,
+            backoffs=(0.0, 1.0),
         )
         return FallbackLLMClient(primary, fallback)
     return primary

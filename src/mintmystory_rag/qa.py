@@ -25,11 +25,31 @@ _GREETING_INPUTS: frozenset[str] = frozenset(
         "good afternoon",
         "good evening",
         "hola",
+        "bonjour",
+        "salut",
+        "coucou",
+        "hallo",
+        "guten tag",
+        "namaste",
+        "ciao",
+        "ola",
+        "olá",
         "yo",
     }
 )
 _THANKS_INPUTS: frozenset[str] = frozenset(
-    {"thanks", "thank you", "thx", "ty", "thanks a lot", "thank you so much", "appreciate it"}
+    {
+        "thanks",
+        "thank you",
+        "thx",
+        "ty",
+        "thanks a lot",
+        "thank you so much",
+        "appreciate it",
+        "merci",
+        "danke",
+        "gracias",
+    }
 )
 _HELP_INPUTS: frozenset[str] = frozenset(
     {"help", "what can you do", "who are you", "what are you", "how can you help"}
@@ -179,13 +199,16 @@ def answer_question_with_meta(
             },
         )
 
-    # Gate 2: Verify every cited chunk_id exists in SQLite results
+    # Gate 2: Verify every cited chunk_id exists in SQLite results and deduplicate by (url, title)
     citations: list[Citation] = []
-    seen: set[str] = set()
+    seen_ids: set[str] = set()
+    seen_targets: set[tuple[str, str]] = set()
     for cid in parsed.cited_chunk_ids:
         chunk = chunk_by_id.get(cid)
-        if chunk is not None and cid not in seen:
-            seen.add(cid)
+        target_key = (chunk.url, chunk.title) if chunk is not None else ("", "")
+        if chunk is not None and cid not in seen_ids and target_key not in seen_targets:
+            seen_ids.add(cid)
+            seen_targets.add(target_key)
             citations.append(
                 Citation(
                     chunk_id=chunk.chunk_id,

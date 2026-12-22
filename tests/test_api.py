@@ -398,7 +398,7 @@ def test_greetings_and_thanks_bypass_gate1_with_zero_tokens(tmp_path: Path) -> N
     app.dependency_overrides[get_settings] = lambda: settings
     client = TestClient(app)
 
-    for greeting in ("Hi", "Hello!", "Thanks!"):
+    for greeting in ("Hi", "Hello!", "Bonjour", "Hallo!", "Thanks!", "Merci"):
         resp = client.post("/ask", json={"question": greeting, "mode": "dense"})
         assert resp.status_code == 200
         body = resp.json()
@@ -496,3 +496,57 @@ def test_admin_analytics_endpoint_and_langfuse_tracer(tmp_path: Path) -> None:
     resource_spans = captured[0]["resourceSpans"]
     assert isinstance(resource_spans, list)
     assert len(resource_spans) == 1
+
+
+def test_duplicate_url_citations_are_deduplicated() -> None:
+    from mintmystory_rag.qa import answer_question
+    from mintmystory_rag.schemas import ScoredChunk
+
+    c1 = ChunkInput(
+        doc_id="site_about",
+        source_type="site_page",
+        chunk_index=0,
+        title="About MintMyStory",
+        url="https://mintmystory.com/about",
+        section="/about (part 1)",
+        text="MintMyStory was founded by Arjun Adhikari.",
+    ).to_chunk("2026-12-22T00:00:00Z")
+    c2 = ChunkInput(
+        doc_id="site_about",
+        source_type="site_page",
+        chunk_index=1,
+        title="About MintMyStory",
+        url="https://mintmystory.com/about",
+        section="/about (part 2)",
+        text="Created by parents, educators, and technologists.",
+    ).to_chunk("2026-12-22T00:00:00Z")
+
+    class MultiCiteLLM(BaseLLMClient):
+        def complete(
+            self,
+            system_prompt: str,
+            user_prompt: str,
+            *,
+            temperature: float = 0.0,
+            json_mode: bool = False,
+            seed: int | None = None,
+        ) -> LLMResponse:
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "grounded": True,
+                        "answer": "MintMyStory was founded by Arjun Adhikari.",
+                        "cited_chunk_ids": [c1.chunk_id, c2.chunk_id],
+                    }
+                ),
+                model="stub",
+            )
+
+    scored = [
+        ScoredChunk(chunk=c1, score=0.9, dense_score=0.9),
+        ScoredChunk(chunk=c2, score=0.85, dense_score=0.85),
+    ]
+    ans = answer_question("Who is the team?", scored, MultiCiteLLM(), min_dense_score=0.5)
+    assert ans.grounded is True
+    assert len(ans.citations) == 1
+    assert ans.citations[0].url == "https://mintmystory.com/about"
