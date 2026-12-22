@@ -478,10 +478,11 @@ def test_admin_analytics_endpoint_and_langfuse_tracer(tmp_path: Path) -> None:
     captured: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/public/ingestion"
+        assert request.url.path == "/api/public/otel/v1/traces"
         assert request.headers["authorization"].startswith("Basic ")
+        assert request.headers["x-langfuse-ingestion-version"] == "4"
         captured.append(json.loads(request.content.decode()))
-        return httpx.Response(207, json={"successes": []}, request=request)
+        return httpx.Response(200, json={"partialSuccess": {}}, request=request)
 
     ok = emit_langfuse_trace(
         sample_entry,
@@ -492,6 +493,6 @@ def test_admin_analytics_endpoint_and_langfuse_tracer(tmp_path: Path) -> None:
     )
     assert ok is True
     assert len(captured) == 1
-    batch = captured[0]["batch"]
-    assert isinstance(batch, list)
-    assert len(batch) == 2
+    resource_spans = captured[0]["resourceSpans"]
+    assert isinstance(resource_spans, list)
+    assert len(resource_spans) == 1
