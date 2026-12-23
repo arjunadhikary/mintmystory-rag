@@ -1,4 +1,10 @@
-# MintMyStory Knowledge & Catalog RAG Assistant
+# MintMyStory Knowledge & Catalog RAG Assistant 
+[![wakatime](https://wakatime.com/badge/user/6085cf24-02c4-4529-a0d5-a5e3a2e6bfee/project/236eb07b-bfee-43fc-a492-ac59ef383f80.svg)](https://wakatime.com/badge/user/6085cf24-02c4-4529-a0d5-a5e3a2e6bfee/project/236eb07b-bfee-43fc-a492-ac59ef383f80)
+![Python](https://img.shields.io/badge/python-3.11-blue.svg)
+[![License: MPL 2.0](https://img.shields.io/badge/License-MPL%202.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
+[![Website shields.io](https://img.shields.io/website-up-down-green-red/http/shields.io.svg)](http://www.mintmystory.com)
+![Repo Size](https://img.shields.io/github/repo-size/arjunadhikary/mintmystory-rag)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
 
 A standalone Python 3.11 FastAPI retrieval-augmented generation (RAG) service for [MintMyStory](https://mintmystory.com). It answers user questions about **pricing, features, FAQs, public stories, and story series** with verified URL/quote citations and calibrated refusal—kept fresh via an incremental **weekly Saturday-night cron sync**.
 
